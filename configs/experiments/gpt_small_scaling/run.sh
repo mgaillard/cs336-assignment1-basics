@@ -1,11 +1,9 @@
 # !/bin/bash
 #
-# Learning-rate sweep. Runs one training job per learning rate via Hydra --multirun.
-# eta_min is coupled to lr (= lr / 10) through the `${mul:...}` interpolation in gpt_small.yaml,
-# so it is swept automatically. warmup_steps / T_max override the gpt_small defaults for the sweep.
+# Batch-size and learning-rate sweep to determine the best configuration to train gpt_small.
 #
 # Run this file with:
-# nohup bash configs/experiments/lr/run.sh > lr_experiments.log 2>&1 &
+# nohup bash configs/experiments/gpt_small_scaling/run.sh > gpt_small_scaling_experiments.log 2>&1 &
 # And check TensorBoard
 #
 
@@ -30,3 +28,5 @@ uv run cs336_basics/train.py --config-name experiments/batch_size/gpt_small_bs_2
 # For runs at 200M token budget, pick the two best configurations from the 120M token budget experiments.
 uv run cs336_basics/train.py --config-name experiments/batch_size/gpt_small_bs_64_200M_budget
 uv run cs336_basics/train.py --config-name experiments/batch_size/gpt_small_bs_128_200M_budget
+
+# Report the hyper-parameters for the best configuration at 200M token budget in gpt_small.yaml

@@ -144,6 +144,14 @@ also plotted against the number of processed training tokens in thousands, under
 a `tokens/` sub-run of each run's log directory, so they appear as `<run>/tokens` in the run
 selector.
 
+For plot-only experiments, set `trainer.save_checkpoints=false` to disable periodic checkpoints,
+best-model checkpoints, and inference exports. Training, validation, and TensorBoard logging remain
+unchanged; checkpoint saving is enabled by default.
+
+```bash
+uv run cs336_basics/train.py --config-name gpt_small trainer.save_checkpoints=false
+```
+
 ### Resume training from a checkpoint
 
 There are two kinds of checkpoints:
