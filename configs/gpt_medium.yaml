@@ -1,0 +1,77 @@
+# Full training configuration for TransformerLM on FineWeb-EDU.
+# Same tokenizer and width as gpt_small, 2.5x more non-embedding parameters (10 layers instead of 4).
+# Sized to fit in 224 MB of RAM in the C inference app (inference/, float32 weights, max_seq_len 256):
+# 47.5M params x 4 B = 190 MB of weights, 10.5 MB of KV cache, ~7 MB of activations, ~2.4 MB of process overhead.
+# Peak RSS measured with a 252-token prompt (full 256-token context, x64_avx2 build): 207,088 KiB (212.1 MB).
+# Each layer costs ~13.5 MB (12.5 MB of weights + 1 MB of KV cache), so an 11th layer would exceed 224 MB.
+# To run it in the C app, set NUM_LAYERS to 10 and NUM_HEADS to 8 in inference/src/model_config.h
+# and use CONFIG=../configs/gpt_medium.yaml.
+defaults:
+  - base_config  # attach the structured-config schema (registered via ConfigStore) for validation
+  - override hydra/job_logging: tqdm  # tqdm-safe console handler + per-run file log
+  - _self_       # this file's values override the schema defaults
+
+######################################
+# Component                Parameters
+# -----------------------------------
+# embedding                16,384,000
+# block_0 .. block_9        3,113,984 each (31,139,840)
+# final_norm                      512
+# output_proj              16,384,000 (tied to embedding)
+# -----------------------------------
+# total                    47,524,352
+# non-embedding            31,140,352
+######################################
+
+model:
+  vocab_size: 32000
+  num_layers: 10
+  d_model: 512
+  num_heads: 8
+  d_ff: 1344
+  eps: 0.00001
+  max_seq_len: 256
+  theta: 10000
+  use_pytorch_sdpa: true
+  tie_embeddings: true
+
+# Optimizer, scheduler and batch size are carried over from gpt_small (tuned there by scaling experiments).
+optim:
+  lr: 0.001
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+
+scheduler:
+  # 1% of the total training steps for warmup
+  warmup_steps: 7000
+  T_max: 700000
+  # Coupled to the learning rate (eta_min = lr / 10).
+  eta_min: "${mul:${optim.lr},0.1}"
+
+trainer:
+  device: cuda
+  dtype: bfloat16
+  compile: true
+  # Save checkpoints into this run's Hydra output directory so concurrent --multirun jobs (and
+  # successive runs) don't overwrite each other. Resolves to e.g. outputs/<date>/<time> or, under
+  # --multirun, multirun/<date>/<time>/<job>. The dir already exists (Hydra creates it).
+  save_dir: ${hydra:runtime.output_dir}
+  # Uses model, batch size and learning rate in the path for easy identification.
+  tensorboard_log_dir: logs/gpt_medium_bs_${data.batch_size}_lr_${optim.lr}
+  # Recommended to set max_steps to a value that makes (context length * batch size * max_steps) approximately 11,410,953,011
+  max_steps: 700000
+  save_interval: 70000
+  log_interval: 350
+  val_interval: 700
+
+data:
+  # The optimal batch size is determined by scaling experiments
+  batch_size: 64
+  # Validation batch size is about 1M tokens (out of 11,483,699)
+  val_batch_size: 4096
+  # Maximum batch size per GPU, this depends on the available GPU memory
+  max_batch_size_per_gpu: 16
+  context_length: 256
+  # Uncomment and set paths when using real data:
+  train_path: data/fineweb-edu-train-tokens.npy
+  validation_path: data/fineweb-edu-valid-tokens.npy

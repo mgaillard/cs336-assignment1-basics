@@ -1,0 +1,22 @@
+# @package _global_
+defaults:
+  - /gpt_medium  # inherit the full gpt_medium config from the configs root
+  - _self_       # this file's values override the inherited ones
+
+optim:
+  lr: 0.001
+
+scheduler:
+  warmup_steps: 700
+  T_max: 70000
+
+trainer:
+  # Recommended to set max_steps to a value that makes (context length * batch size * max_steps) approximately 1,000,000,000
+  max_steps: 70000
+  save_interval: 70000
+  log_interval: 350
+  val_interval: 700
+  save_checkpoints: false
+
+data:
+  batch_size: 64
