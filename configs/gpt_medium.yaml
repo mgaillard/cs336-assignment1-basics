@@ -64,6 +64,12 @@ trainer:
   log_interval: 350
   val_interval: 700
 
+inference:
+  top_p: 0.9
+  # After pretraining, the model will tend to go on loop mode and repeat itself.
+  # Using a lower temperature encourages more diverse outputs and helps prevent looping.
+  temperature: 0.7
+
 data:
   # The optimal batch size is determined by scaling experiments
   batch_size: 64
