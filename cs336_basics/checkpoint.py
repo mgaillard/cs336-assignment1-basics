@@ -4,6 +4,7 @@ from typing import IO, BinaryIO
 
 import torch
 import torch.nn as nn
+from safetensors.torch import load_model
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
@@ -52,6 +53,21 @@ def load_checkpoint(
             raise ValueError(f"Checkpoint {src} has no scheduler state.")
         scheduler.load_state_dict(checkpoint["scheduler"])
     return checkpoint["iteration"], checkpoint["extra_state"]
+
+
+def load_model_weights(src: os.PathLike | str, model: nn.Module) -> None:
+    """Load only the model weights into `model`, from either a `TransformerLM.save_pretrained` directory
+    (safetensors) or a `.pt` resume checkpoint written by `save_checkpoint` (its optimizer state is ignored)."""
+    src = Path(src)
+    if src.is_dir():
+        load_model(model, str(src / "model.safetensors"))
+    elif src.is_file():
+        checkpoint = torch.load(src, map_location="cpu", weights_only=True)
+        if not isinstance(checkpoint, dict) or "model" not in checkpoint:
+            raise ValueError(f"{src} is not a checkpoint written by save_checkpoint().")
+        model.load_state_dict(checkpoint["model"])
+    else:
+        raise FileNotFoundError(f"Pretrained model {src} not found.")
 
 
 def pretrained_checkpoint_dirname(best_model_filename: str) -> str:

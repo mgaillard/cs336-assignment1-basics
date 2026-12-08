@@ -11,10 +11,15 @@ from torch.optim.lr_scheduler import LRScheduler
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from cs336_basics.checkpoint import load_checkpoint, pretrained_checkpoint_dirname, save_checkpoint
+from cs336_basics.checkpoint import (
+    load_checkpoint,
+    load_model_weights,
+    pretrained_checkpoint_dirname,
+    save_checkpoint,
+)
 from cs336_basics.config_schema import Config
 from cs336_basics.config_utils import resolve_dtype
-from cs336_basics.dataset import MemoryMappedDataset
+from cs336_basics.dataset import MemoryMappedDataset, MemoryMappedSFTDataset
 from cs336_basics.gradient_accumulation import accumulate_micro_batch_grad
 from cs336_basics.gradient_noise_scale import GradientNoiseScaleTracker
 from cs336_basics.learning_rate_scheduler import create_cosine_annealing_scheduler
@@ -127,6 +132,11 @@ class Trainer:
 
         model.print_num_parameters()
 
+        # Resuming (load_from) restores the weights later, so only initialize from a pretrained model otherwise.
+        if self.config.trainer.init_from and not self.config.trainer.load_from:
+            logging.info(f"Initializing model weights from {self.config.trainer.init_from} ...")
+            load_model_weights(self.config.trainer.init_from, model)
+
         if self.config.trainer.compile:
             logging.info("Compiling model with torch.compile() ...")
             model.compile()
@@ -139,7 +149,8 @@ class Trainer:
         Create and return the loss function to optimize.
         Should be called in __init__ before training loop starts.
         """
-        return torch.nn.CrossEntropyLoss()
+        # SFT targets of tokens that must not be trained on (prompt, padding) are set to IGNORE_INDEX.
+        return torch.nn.CrossEntropyLoss(ignore_index=MemoryMappedSFTDataset.IGNORE_INDEX)
 
     def _init_optimizer(self) -> torch.optim.Optimizer:
         """
@@ -168,13 +179,21 @@ class Trainer:
         Initialize the training and validation datasets and store them as attributes.
         Should be called in __init__ before the training loop starts.
         """
-        self.train_dataset = MemoryMappedDataset(
+        data_format = self.config.data.format
+        if data_format == "tokens":
+            dataset_cls = MemoryMappedDataset
+        elif data_format == "sft":
+            dataset_cls = MemoryMappedSFTDataset
+        else:
+            raise ValueError(f"Unknown data.format {data_format!r}, expected 'tokens' or 'sft'")
+
+        self.train_dataset = dataset_cls(
             self.config.data.train_path,
             self.config.model.max_seq_len,
             seed=self.config.data.train_seed,
             device=str(self.device),
         )
-        self.val_dataset = MemoryMappedDataset(
+        self.val_dataset = dataset_cls(
             self.config.data.validation_path,
             self.config.model.max_seq_len,
             seed=self.config.data.val_seed,
@@ -222,6 +241,12 @@ class Trainer:
     def _ktokens(self) -> int:
         """Number of processed training tokens in thousands (TensorBoard steps must be integers)."""
         return self.tokens_processed // 1000
+
+    def _count_tokens(self, x: torch.Tensor, y: torch.Tensor) -> int:
+        """Number of training tokens in a micro-batch: all inputs when pretraining, supervised targets in SFT."""
+        if isinstance(self.train_dataset, MemoryMappedSFTDataset):
+            return int((y != MemoryMappedSFTDataset.IGNORE_INDEX).sum().item())
+        return x.numel()
 
     def _get_path_for_checkpoint(self, checkpoint_name: str) -> Path:
         """
@@ -339,7 +364,7 @@ class Trainer:
                 loss = self.loss_fn(logits.view(-1, logits.size(-1)), y.view(-1))
             micro_grad_sq_norm_sum += accumulate_micro_batch_grad(loss, params, num_batches)
             avg_loss += loss.item() / num_batches
-            self.tokens_processed += x.numel()
+            self.tokens_processed += self._count_tokens(x, y)
 
         grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.optim.max_grad_norm)
         if grad_norm > self.config.optim.max_grad_norm:
@@ -366,18 +391,30 @@ class Trainer:
             )
         return metrics
 
+    def _log_training_plan(self) -> None:
+        """Log the number of steps, the amount of data per step and the number of epochs the run will cover."""
+        if isinstance(self.train_dataset, MemoryMappedSFTDataset):
+            total_examples = self.config.data.batch_size * self.config.trainer.max_steps
+            logging.info(
+                f"Fine-tuning for {self.config.trainer.max_steps:,} steps x {self.config.data.batch_size:,} "
+                f"examples/step = {total_examples:,} examples "
+                f"({total_examples / len(self.train_dataset):.2f} epochs of the training set)"
+            )
+        else:
+            tokens_per_step = self.config.data.batch_size * self.config.model.max_seq_len
+            total_tokens = tokens_per_step * self.config.trainer.max_steps
+            logging.info(
+                f"Training for {self.config.trainer.max_steps:,} steps x {tokens_per_step:,} tokens/step "
+                f"= {total_tokens:,} total tokens "
+                f"({total_tokens / self.train_dataset.total_length:.2f} epochs of the training set)"
+            )
+
     def train(self):
         """
         Main training loop for the model.
         Loads training and validation data, runs training iterations, logs metrics, and saves checkpoints.
         """
-        tokens_per_step = self.config.data.batch_size * self.config.model.max_seq_len
-        total_tokens = tokens_per_step * self.config.trainer.max_steps
-        logging.info(
-            f"Training for {self.config.trainer.max_steps:,} steps x {tokens_per_step:,} tokens/step "
-            f"= {total_tokens:,} total tokens "
-            f"({total_tokens / self.train_dataset.total_length:.2f} epochs of the training set)"
-        )
+        self._log_training_plan()
         logging.info("Starting training loop")
 
         # Progress bar for training steps between log intervals

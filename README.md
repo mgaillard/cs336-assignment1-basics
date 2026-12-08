@@ -115,6 +115,29 @@ uv run --group data cs336_basics/download_fineweb_edu.py --train_tokens 20_000_0
 
 Note that the number of `train_tokens` is significantly larger than the dataset to make sure that we download all of it.
 
+### Download and prepare the Supervised Fine-Tuning data (optional)
+
+The model can be fine-tuned to answer short factual questions with
+[amd/InstructGpt-NaturalQa](https://huggingface.co/datasets/amd/InstructGpt-NaturalQa) and
+[amd/InstructGpt-TriviaQa](https://huggingface.co/datasets/amd/InstructGpt-TriviaQa) (both CC-BY-SA-3.0).
+Each example is formatted by our script as follows.
+
+```
+<s>Question: Where was the movie shawshank redemption filmed?
+Answer: Mansfield Reformatory</s>
+```
+
+```bash
+# Download and prepare the dataset in the folders data/sft-qa-{train,valid}/, and data/sft-qa-{train,valid}.jsonl
+uv run --group data cs336_basics/prepare_sft_qa.py
+# Fine-tune: trainer.init_from loads only the pretrained weights.
+uv run cs336_basics/train.py --config-name gpt_medium_sft trainer.init_from=outputs/<date>/<time>/checkpoint_best_model
+# Ask a question (greedy decoding). The prompt needs a real newline: bash $'...' quoting turns \n into one.
+uv run cs336_basics/inference.py --config-name gpt_medium_sft \
+  $'inference.prompt=\'Question: Who painted the Mona Lisa?\nAnswer:\'' \
+  inference.checkpoint=outputs/<date>/<time>/checkpoint_best_model
+```
+
 ### Create the logs folder
 
 ```bash

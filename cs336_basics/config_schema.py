@@ -9,6 +9,10 @@ class DataConfig:
     # MissingMandatoryValue error instead of silently using an unusable empty path.
     train_path: str = MISSING
     validation_path: str = MISSING
+    # Dataset format:
+    # - "tokens": flat .npy token stream, random windows of context_length tokens (pretraining).
+    # - "sft": a directory of padded .npy examples with a loss mask (supervised fine-tuning), see dataset.MemoryMappedSFTDataset.
+    format: str = "tokens"
     # Total training batch size (sequences per optimizer step). Must be divisible by max_batch_size_per_gpu;
     # the step is split into batch_size / max_batch_size_per_gpu accumulated micro-batches.
     # To compute accurate gradient noise scale estimates, batch_size should be at least 8x larger than max_batch_size_per_gpu.
@@ -82,6 +86,10 @@ class TrainerConfig:
     deterministic: bool = False
     # checkpoint to load from (if any)
     load_from: str | None = None
+    # Initialize only the model weights from a pretrained model (e.g. to fine-tune it), either a directory written
+    # by TransformerLM.save_pretrained or a .pt resume checkpoint. The optimizer, scheduler and step start fresh.
+    # Ignored when load_from is set (resuming restores the fine-tuned weights).
+    init_from: str | None = None
     # device to train on "cpu" or "cuda"
     device: str = "cpu"
     # whether to compile the training step with torch.compile. Works best on Linux.

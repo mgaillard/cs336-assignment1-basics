@@ -1,0 +1,67 @@
+# Supervised fine-tuning (SFT) of the pretrained gpt_medium model on factual question answering:
+# amd/InstructGpt-NaturalQa + amd/InstructGpt-TriviaQa.
+# Build the dataset first (see cs336_basics/prepare_sft_qa.py):
+#   uv run --group data cs336_basics/prepare_sft_qa.py
+# Then fine-tune from the pretrained model (safetensors export directory or .pt checkpoint):
+#   uv run cs336_basics/train.py --config-name gpt_medium_sft trainer.init_from=outputs/<date>/<time>/checkpoint_best_model
+#
+# Examples are formatted as `<s>Question: {question}?\nAnswer: {answer}</s>`; the loss is only computed on the answer
+# and `</s>`. At inference, prompt the model with `Question: {question}?\nAnswer:` (see inference.prompt below).
+defaults:
+  - base_config  # attach the structured-config schema (registered via ConfigStore) for validation
+  - override hydra/job_logging: tqdm  # tqdm-safe console handler + per-run file log
+  - _self_       # this file's values override the schema defaults
+
+# Same architecture as gpt_medium.
+model:
+  vocab_size: 32000
+  num_layers: 10
+  d_model: 512
+  num_heads: 8
+  d_ff: 1344
+  eps: 0.00001
+  max_seq_len: 256
+  theta: 10000
+  use_pytorch_sdpa: true
+  tie_embeddings: true
+
+# About 1/10 of the pretraining learning rate, so fine-tuning does not erase the pretrained knowledge.
+optim:
+  lr: 0.0001
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+
+scheduler:
+  # 2% of the steps for warmup
+  warmup_steps: 360
+  T_max: 18000
+  eta_min: "${mul:${optim.lr},0.1}"
+
+trainer:
+  device: cuda
+  dtype: bfloat16
+  compile: true
+  # Required: path of the pretrained gpt_medium model, e.g. outputs/<date>/<time>/checkpoint_best_model
+  init_from: ???
+  save_dir: ${hydra:runtime.output_dir}
+  tensorboard_log_dir: logs/gpt_medium_sft_bs_${data.batch_size}_lr_${optim.lr}
+  # ~1.15M training examples / 64 per step = ~17.9k steps per epoch: 18000 steps is about 1 epoch.
+  max_steps: 18000
+  save_interval: 3000
+  log_interval: 100
+  val_interval: 500
+
+inference:
+  # Greedy decoding is best for short factual answers. The model stops when it generates </s>.
+  temperature: 0.0
+  prompt: "Question: What is the capital of France?\nAnswer:"
+
+data:
+  format: sft
+  batch_size: 64
+  # The validation set has ~11.7k examples
+  val_batch_size: 2048
+  max_batch_size_per_gpu: 16
+  context_length: 256
+  train_path: data/sft-qa-train
+  validation_path: data/sft-qa-valid
