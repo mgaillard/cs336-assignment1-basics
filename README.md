@@ -39,7 +39,7 @@ and the environment will be automatically solved and activated when necessary.
 
 
 ```sh
-uv run pytest
+uv run --group test pytest
 ```
 
 Initially, all tests should fail with `NotImplementedError`s.
@@ -53,16 +53,16 @@ We use [`ruff`](https://docs.astral.sh/ruff/) for linting and formatting, config
 
 ```sh
 # Check for lint errors
-uv run ruff check .
+uv run --group dev ruff check .
 
 # Auto-fix what can be fixed
-uv run ruff check . --fix
+uv run --group dev ruff check . --fix
 
 # Check formatting
-uv run ruff format --check .
+uv run --group dev ruff format --check .
 
 # Auto-format
-uv run ruff format .
+uv run --group dev ruff format .
 ```
 
 ### Download data
@@ -236,15 +236,11 @@ uv run cs336_basics/benchmark.py --config-name gpt_small benchmark.dtype=float16
 ## TODOs:
 
 - Data:
-    - Train on FineWeb-EDU data (there is a sample-10BT dataset)
     - Backup training and validation sets
 - Model:
-    - Profile the model execution
-    - Profile the model memory consumption
-    - Reduce required GPU memory:
-        - Try TF32 kernels with high precision for matmul.
-    - Better efficiency of use of parameters:
-        - Considering a certain size in RAM, how should parameters be split between encoding/decoding and transformer blocks?
+    - Check if fusing the output projection with the loss improves performance. It would decreases the memory used for activation, but not sure it will make a training step faster.
+    - Try running RoPE for q and k at the same time in TransformerLM instead of using two separate calls.
+    - Try fusing w1 and w3 in the PositionWiseFeedForward layer.
 - Training:
     - warmup_steps should be a proportion of the total number of steps.
     - The scheduler should include a maximum number of tokens total_train_tokens that can be seen during training (for scaling runs).

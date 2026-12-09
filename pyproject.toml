@@ -6,26 +6,30 @@ readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "einops>=0.8",      # tensor operations
-    "einx>=0.4",        # more general tensor operations
     "hydra-core>=1.3",  # hierarchical configuration management (pulls in omegaconf)
     "jaxtyping>=0.3",   # type hints for pytorch/jax/numpy
     "numpy>=2.4",
     "psutil>=7",
-    "pytest>=9.0",
-    "pytest-timeout",
     "regex>=2026.3.32", # more powerful regex than the builtin `re` module
-    "tiktoken>=0.12.0",
-    "torch~=2.13.0",
+    "torch~=2.15.0",
     "tqdm>=4.67",
-    "wandb>=0.25",
-    "ty>=0.0.26",
-    "ruff>=0.15.8",
     "tensorboard>=2.22.0", # Tensorboard for visualization
     "safetensors>=0.8.0",
     "sentencepiece>=0.2.2",
 ]
 
 [dependency-groups]
+# Linting and type checking: `uv run --group dev ruff check .`
+dev = [
+    "ruff>=0.15.8",
+    "ty>=0.0.26",
+]
+# Only needed to run the tests: `uv run --group test pytest`
+test = [
+    "pytest>=9.0",
+    "pytest-timeout",
+    "tiktoken>=0.12.0",  # reference tokenizer for tokenizer tests
+]
 # Only needed to download datasets (not for training): `uv run --group data <script>`
 data = [
     "datasets>=4.0",    # Hugging Face datasets (streaming FineWeb-Edu)
@@ -47,12 +51,12 @@ constraint-dependencies = ["protobuf>=6.33.6"]
 
 [tool.uv.sources]
 torch = [
-  { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+  { index = "pytorch-cu132", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
 
 [[tool.uv.index]]
-name = "pytorch-cu130"
-url = "https://download.pytorch.org/whl/cu130"
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
 [tool.pytest.ini_options]
