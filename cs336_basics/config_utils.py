@@ -7,11 +7,15 @@ from omegaconf import OmegaConf
 
 from cs336_basics.config_schema import Config
 
-_DTYPE_MAP: dict[str, torch.dtype] = {"float32": torch.float32, "bfloat16": torch.bfloat16}
+_DTYPE_MAP: dict[str, torch.dtype] = {
+    "float32": torch.float32,
+    "bfloat16": torch.bfloat16,
+    "float16": torch.float16,
+}
 
 
 def resolve_dtype(name: str) -> torch.dtype:
-    """Map a dtype config string (e.g. "float32", "bfloat16") to a torch.dtype."""
+    """Map a dtype config string (e.g. "float32", "bfloat16", "float16") to a torch.dtype."""
     return _DTYPE_MAP[name]
 
 

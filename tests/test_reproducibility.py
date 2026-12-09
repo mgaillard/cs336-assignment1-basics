@@ -5,7 +5,7 @@ import torch
 from cs336_basics.dataset import MemoryMappedDataset
 from cs336_basics.trainer import Trainer
 
-from .test_trainer_noise_scale import _make_config
+from .common import make_tiny_cpu_trainer_config
 
 
 def _weights(trainer: Trainer) -> list[torch.Tensor]:
@@ -15,7 +15,7 @@ def _weights(trainer: Trainer) -> list[torch.Tensor]:
 def test_same_seeds_give_identical_runs(tmp_path):
     runs = []
     for _ in range(2):
-        trainer = Trainer(_make_config(tmp_path, batch_size=8, micro_batch_size=4))
+        trainer = Trainer(make_tiny_cpu_trainer_config(tmp_path, batch_size=8, micro_batch_size=4))
         losses = []
         for step in range(3):
             trainer.iteration = step
@@ -27,8 +27,8 @@ def test_same_seeds_give_identical_runs(tmp_path):
 
 
 def test_model_seed_changes_init(tmp_path):
-    base = Trainer(_make_config(tmp_path, batch_size=8, micro_batch_size=4))
-    other = Trainer(_make_config(tmp_path, batch_size=8, micro_batch_size=4, seed=7))
+    base = Trainer(make_tiny_cpu_trainer_config(tmp_path, batch_size=8, micro_batch_size=4))
+    other = Trainer(make_tiny_cpu_trainer_config(tmp_path, batch_size=8, micro_batch_size=4, seed=7))
 
     assert not all(torch.equal(a, b) for a, b in zip(_weights(base), _weights(other)))
 
@@ -47,7 +47,7 @@ def test_sample_indices_depend_only_on_seed_and_step(tmp_path):
 def test_train_step_is_independent_of_micro_batch_size(tmp_path):
     losses = []
     for micro_batch_size in (2, 8):
-        trainer = Trainer(_make_config(tmp_path, batch_size=8, micro_batch_size=micro_batch_size))
+        trainer = Trainer(make_tiny_cpu_trainer_config(tmp_path, batch_size=8, micro_batch_size=micro_batch_size))
         trainer.iteration = 3
         losses.append(trainer.train_step()["loss_training"])
 
@@ -55,6 +55,6 @@ def test_train_step_is_independent_of_micro_batch_size(tmp_path):
 
 
 def test_validation_uses_fixed_samples(tmp_path):
-    trainer = Trainer(_make_config(tmp_path, batch_size=8, micro_batch_size=4))
+    trainer = Trainer(make_tiny_cpu_trainer_config(tmp_path, batch_size=8, micro_batch_size=4))
 
     assert trainer.validate_step() == trainer.validate_step()

@@ -20,8 +20,6 @@ from cs336_basics.checkpoint import (
 from cs336_basics.config_schema import Config
 from cs336_basics.config_utils import resolve_dtype
 from cs336_basics.dataset import MemoryMappedDataset, MemoryMappedSFTDataset
-from cs336_basics.gradient_accumulation import accumulate_micro_batch_grad
-from cs336_basics.gradient_noise_scale import GradientNoiseScaleTracker
 from cs336_basics.learning_rate_scheduler import create_cosine_annealing_scheduler
 from cs336_basics.transformer_lm import TransformerLM
 
@@ -43,12 +41,14 @@ class Trainer:
         self.device = self._init_device()
         self.dtype = resolve_dtype(self.config.trainer.dtype)
         self.use_amp = self.dtype != torch.float32
+        # Dynamic loss scaling is only needed for float16.
+        # A disabled GradScaler is a pass-through, so float32 and bfloat16 training are unchanged.
+        self.scaler = torch.amp.GradScaler(self.device.type, enabled=self.dtype == torch.float16)
         self.model = self._init_model()
         self.loss_fn = self._init_loss_fn()
         self.optimizer = self._init_optimizer()
         self.scheduler = self._init_scheduler()
         self._init_datasets()
-        self.noise_tracker = self._init_noise_tracker()
         self.iteration = 0
         self.tokens_processed = 0
         self.best_val_loss = float("inf")
@@ -200,23 +200,6 @@ class Trainer:
             device=str(self.device),
         )
 
-    def _init_noise_tracker(self) -> GradientNoiseScaleTracker | None:
-        """
-        Create the gradient noise scale tracker, or None if the training step has a single micro-batch
-        (the estimator needs gradient norms at two different batch sizes).
-        Should be called in __init__ before load_state() so that its EMA state can be restored.
-        """
-        data = self.config.data
-        if data.batch_size <= data.max_batch_size_per_gpu:
-            logging.info("Gradient noise scale disabled: batch_size must exceed max_batch_size_per_gpu.")
-            return None
-        return GradientNoiseScaleTracker(
-            small_batch_size=data.max_batch_size_per_gpu,
-            big_batch_size=data.batch_size,
-            beta=self.config.trainer.noise_scale_ema_beta,
-            tokens_per_sequence=self.config.model.max_seq_len,
-        )
-
     def log(self, **data) -> None:
         """
         Log metrics to console and TensorBoard.
@@ -277,8 +260,7 @@ class Trainer:
 
         self.tokens_processed = extra_state.get("tokens_processed", 0)
         self.best_val_loss = extra_state.get("best_val_loss", float("inf"))
-        if self.noise_tracker is not None and extra_state.get("noise_tracker") is not None:
-            self.noise_tracker.load_state_dict(extra_state["noise_tracker"])
+        self.scaler.load_state_dict(extra_state["grad_scaler"])
         logging.info(
             f"Resuming training from step {self.iteration} (lr={self.scheduler.get_last_lr()[0]:.3e}, "
             f"best_val_loss={self.best_val_loss:.4f}, tokens_processed={self.tokens_processed})"
@@ -305,7 +287,7 @@ class Trainer:
             "tokens_processed": self.tokens_processed,
             "best_val_loss": self.best_val_loss,
             "tensorboard_log_dir": getattr(self, "tensorboard_log_dir", None),
-            "noise_tracker": self.noise_tracker.state_dict() if self.noise_tracker is not None else None,
+            "grad_scaler": self.scaler.state_dict(),
         }
         logging.info(f"Saving checkpoint to {checkpoint_path} at iteration={iteration}...")
         save_checkpoint(self.model, self.optimizer, iteration, checkpoint_path, self.scheduler, extra_state)
@@ -342,15 +324,12 @@ class Trainer:
         """
         Run a training step over batch_size samples, split into micro-batches of max_batch_size_per_gpu
         with gradient accumulation before updating weights.
-        Returns average loss across all accumulated micro-batches, the (pre-clipping) gradient norm and
-        the mean squared gradient norm of the micro-batches (an input of the gradient noise scale).
+        Returns average loss across all accumulated micro-batches and the (pre-clipping) gradient norm.
         """
         self.model.train()
 
-        self.optimizer.zero_grad()  # Sets grads to None, which accumulate_micro_batch_grad relies on
-        params = [p for p in self.model.parameters() if p.requires_grad]
+        self.optimizer.zero_grad()
         avg_loss = 0.0
-        micro_grad_sq_norm_sum = torch.zeros((), device=self.device)
         micro_batch_size = self.config.data.max_batch_size_per_gpu
         num_batches = self.config.data.batch_size // micro_batch_size
 
@@ -362,33 +341,32 @@ class Trainer:
             with torch.autocast(device_type=self.device.type, dtype=self.dtype, enabled=self.use_amp):
                 logits = self.model(x)
                 loss = self.loss_fn(logits.view(-1, logits.size(-1)), y.view(-1))
-            micro_grad_sq_norm_sum += accumulate_micro_batch_grad(loss, params, num_batches)
+            # Averaging the micro-batch losses makes the accumulated gradient that of the full batch
+            self.scaler.scale(loss / num_batches).backward()
             avg_loss += loss.item() / num_batches
             self.tokens_processed += self._count_tokens(x, y)
 
+        # Gradients carry the loss scale (float16 only): unscale them before clipping. This also records
+        # whether any gradient is non-finite, in which case `scaler.step` skips the update.
+        self.scaler.unscale_(self.optimizer)
         grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.optim.max_grad_norm)
-        if grad_norm > self.config.optim.max_grad_norm:
+        if self.scaler.is_enabled() and not torch.isfinite(grad_norm):
+            logging.warning(
+                f"Non-finite gradients with loss scale {self.scaler.get_scale():g}: skipping the optimizer step "
+                f"and reducing the loss scale."
+            )
+        elif grad_norm > self.config.optim.max_grad_norm:
             logging.warning(
                 f"Gradient norm {grad_norm:.2f} exceeds max_grad_norm {self.config.optim.max_grad_norm}. Clipping applied."
             )
 
-        self.optimizer.step()
+        self.scaler.step(self.optimizer)
+        self.scaler.update()
         self.scheduler.step()
 
-        metrics = {
-            "loss_training": avg_loss,
-            "grad_norm": grad_norm,
-            "grad_micro_sq_norm": (micro_grad_sq_norm_sum / num_batches).item(),
-        }
-
-        # If gradient noise scale tracking is enabled
-        if self.noise_tracker is not None:
-            metrics.update(
-                self.noise_tracker.update(
-                    g_small_sq=metrics["grad_micro_sq_norm"],
-                    g_big_sq=grad_norm.item() ** 2,
-                )
-            )
+        metrics = {"loss_training": avg_loss, "grad_norm": grad_norm}
+        if self.scaler.is_enabled():
+            metrics["amp_loss_scale"] = self.scaler.get_scale()
         return metrics
 
     def _log_training_plan(self) -> None:

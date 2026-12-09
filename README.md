@@ -230,6 +230,7 @@ uv run cs336_basics/inference.py --config-name gpt_small \
 ```bash
 uv run cs336_basics/benchmark.py --config-name gpt_small benchmark.dtype=float32
 uv run cs336_basics/benchmark.py --config-name gpt_small benchmark.dtype=bfloat16
+uv run cs336_basics/benchmark.py --config-name gpt_small benchmark.dtype=float16
 ```
 
 ## TODOs:

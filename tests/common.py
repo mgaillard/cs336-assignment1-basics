@@ -3,7 +3,37 @@ from __future__ import annotations
 import pathlib
 from functools import lru_cache
 
+import numpy as np
+
+from cs336_basics.config_schema import Config
+
 FIXTURES_PATH = (pathlib.Path(__file__).resolve().parent) / "fixtures"
+
+
+def make_tiny_cpu_trainer_config(tmp_path, batch_size: int, micro_batch_size: int, **trainer_overrides) -> Config:
+    """Tiny CPU training config on random token files written to `tmp_path`."""
+    rng = np.random.default_rng(0)
+    for name in ("train", "val"):
+        np.save(tmp_path / f"{name}.npy", rng.integers(0, 32, size=2000).astype(np.uint16))
+
+    config = Config()
+    config.data.train_path = str(tmp_path / "train.npy")
+    config.data.validation_path = str(tmp_path / "val.npy")
+    config.data.batch_size = batch_size
+    config.data.val_batch_size = micro_batch_size
+    config.data.max_batch_size_per_gpu = micro_batch_size
+    config.model.vocab_size = 32
+    config.model.num_layers = 1
+    config.model.d_model = 16
+    config.model.num_heads = 2
+    config.model.d_ff = 32
+    config.model.max_seq_len = 8
+    config.trainer.tensorboard_log_dir = ""
+    config.trainer.save_dir = str(tmp_path / "ckpt")
+    config.trainer.max_steps = 20
+    for key, value in trainer_overrides.items():
+        setattr(config.trainer, key, value)
+    return config
 
 
 @lru_cache

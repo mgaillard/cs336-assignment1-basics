@@ -116,6 +116,8 @@ def benchmark_backward_pass(
     model.train()
     times = []
     use_autocast = autocast_dtype is not None
+    # float16 training scales the loss before backward; a disabled scaler is a pass-through for other dtypes
+    scaler = torch.amp.GradScaler(device.type, enabled=autocast_dtype == torch.float16)
 
     # Generate random input tokens and target labels
     input_ids = torch.randint(0, vocab_size, (batch_size, seq_len), device=device)
@@ -128,7 +130,7 @@ def benchmark_backward_pass(
         with torch.autocast(device_type=device.type, dtype=autocast_dtype, enabled=use_autocast):
             logits = model(input_ids)
             loss = loss_fn(logits.view(-1, logits.size(-1)), target_ids)
-        loss.backward()
+        scaler.scale(loss).backward()
 
         model.zero_grad()
         torch.cuda.synchronize()
@@ -142,7 +144,7 @@ def benchmark_backward_pass(
             with torch.autocast(device_type=device.type, dtype=autocast_dtype, enabled=use_autocast):
                 logits = model(input_ids)
                 loss = loss_fn(logits.view(-1, logits.size(-1)), target_ids)
-            loss.backward()
+            scaler.scale(loss).backward()
 
             torch.cuda.synchronize()
             end = default_timer()
