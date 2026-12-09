@@ -206,6 +206,8 @@ def main(dict_cfg: DictConfig) -> None:
     # Set device
     device = torch.device(config.trainer.device)
     logging.info(f"Using device: {device}")
+    # Lets float32 matmuls use TF32 tensor cores on Ampere and newer GPUs (no effect elsewhere)
+    torch.set_float32_matmul_precision("high")
 
     # Apply profiling patches
     patch_for_profiling()

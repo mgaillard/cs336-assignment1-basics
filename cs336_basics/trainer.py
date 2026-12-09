@@ -121,6 +121,8 @@ class Trainer:
         """
         device = torch.device(self.config.trainer.device)
         logging.info(f"Using device: {device}")
+        # Lets float32 matmuls use TF32 tensor cores on Ampere and newer GPUs (no effect elsewhere)
+        torch.set_float32_matmul_precision("high")
         return device
 
     def _init_model(self) -> TransformerLM:
