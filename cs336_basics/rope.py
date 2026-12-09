@@ -1,6 +1,5 @@
 import torch
 from torch import nn
-from einops import rearrange, einsum
 
 
 class RotaryPositionalEmbedding(nn.Module):
@@ -21,7 +20,7 @@ class RotaryPositionalEmbedding(nn.Module):
             - theta: float Theta value for the RoPE
 
         Note: `dtype` is accepted for signature uniformity across model modules, but the precomputed
-        `rotations` buffer is deliberately kept in float32. RoPE is precision-sensitive and its forward
+        `cos`/`sin` buffers are deliberately kept in float32. RoPE is precision-sensitive and its forward
         is dtype-transparent (it casts to float32 internally and returns in the input dtype).
         """
         super().__init__()
@@ -32,21 +31,13 @@ class RotaryPositionalEmbedding(nn.Module):
         self.d_k = d_k
         self.max_seq_len = max_seq_len
 
-        # Precompute rotations (max_seq_len, d_k/2, 2, 2)
-        rotations = torch.zeros((max_seq_len, d_k // 2, 2, 2), device=device)
-        for i in range(max_seq_len):
-            for k in range(d_k // 2):
-                # k is in {1, ..., d_k/2} but the for loop starts at 0
-                # so we use (k + 1) in the formula
-                angle = torch.tensor(i / (theta ** ((2 * (k + 1) - 2) / d_k)))
-                cos_value = torch.cos(angle)
-                sin_value = torch.sin(angle)
-                rotations[i, k, 0, 0] = cos_value
-                rotations[i, k, 0, 1] = -sin_value
-                rotations[i, k, 1, 0] = sin_value
-                rotations[i, k, 1, 1] = cos_value
-        # Register as non-persistent buffer so that it is not saved in the state_dict but still moves to the correct device with .to()
-        self.register_buffer("rotations", rotations, persistent=False)
+        # Precompute the angles (max_seq_len, d_k/2): position i, pair k (0-indexed) has angle i / theta^(2k / d_k)
+        positions = torch.arange(max_seq_len, dtype=torch.float64, device=device)
+        inv_freq = theta ** (-torch.arange(0, d_k, 2, dtype=torch.float64, device=device) / d_k)
+        angles = torch.outer(positions, inv_freq)
+        # Register as non-persistent buffers so that they are not saved in the state_dict but still move to the correct device with .to()
+        self.register_buffer("cos", torch.cos(angles).float(), persistent=False)
+        self.register_buffer("sin", torch.sin(angles).float(), persistent=False)
 
     def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
         """
@@ -65,20 +56,21 @@ class RotaryPositionalEmbedding(nn.Module):
         assert x_seq_len == token_positions_seq_len, (
             "Input tensor and token positions must have the same sequence length"
         )
-        # Generate a view of the token positions so that it has a shape compatible with x
-        if len(token_positions.shape) < len(x.shape) - 1:
-            token_positions = token_positions.unsqueeze(1).expand(x.shape[:-1])
+        # Slice the precomputed (float32) cos/sin based on token positions: (..., seq_len, d_k/2).
+        cos = self.cos[token_positions]
+        sin = self.sin[token_positions]
+        # Insert singleton dims (e.g. the heads dim) until they broadcast against x[..., 0::2]
+        while cos.dim() < x.dim():
+            cos = cos.unsqueeze(-3)
+            sin = sin.unsqueeze(-3)
 
-        # Slice the precomputed (float32) rotations based on token positions
-        rotations = self.rotations[token_positions]
-
-        # Apply the rotation in float32 regardless of any surrounding autocast context: casting x
-        # to float32 alone is not enough, because autocast would re-downcast the einsum's matmul to
-        # bfloat16. We disable autocast for the rotation, then return the result in x's dtype so the
-        # network's dtype stream stays consistent (no-op in the pure float32 path).
+        # Apply the rotation as elementwise ops (a 2x2 rotation per pair of features):
+        # (x1, x2) -> (x1 cos - x2 sin, x1 sin + x2 cos). The float32 cos/sin buffers promote a
+        # bfloat16 x to float32 inside the multiplications, and autocast is disabled as a guard so
+        # the computation stays in float32. The result is returned in x's dtype so the network's
+        # dtype stream stays consistent.
         with torch.autocast(device_type=x.device.type, enabled=False):
-            x_arranged_by_pairs = rearrange(x.float(), "... (d_k two) -> ... d_k two", two=2)
-            x_arranged_by_pairs_rotated = einsum(rotations, x_arranged_by_pairs, "... d_k i j, ... d_k j -> ... d_k i")
-            x_rotated = rearrange(x_arranged_by_pairs_rotated, "... d_k two -> ... (d_k two)")
+            x1, x2 = x.unflatten(-1, (-1, 2)).unbind(-1)
+            x_rotated = torch.stack((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1).flatten(-2)
 
         return x_rotated.type_as(x)
