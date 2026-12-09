@@ -22,6 +22,7 @@ class RotaryPositionalEmbedding(nn.Module):
         Note: `dtype` is accepted for signature uniformity across model modules, but the precomputed
         `cos`/`sin` buffers are deliberately kept in float32. RoPE is precision-sensitive and its forward
         is dtype-transparent (it casts to float32 internally and returns in the input dtype).
+        Tables are computed in float64 on CPU before transfer so backends (e.g., MPS) do not require float64 support.
         """
         super().__init__()
 
@@ -32,12 +33,12 @@ class RotaryPositionalEmbedding(nn.Module):
         self.max_seq_len = max_seq_len
 
         # Precompute the angles (max_seq_len, d_k/2): position i, pair k (0-indexed) has angle i / theta^(2k / d_k)
-        positions = torch.arange(max_seq_len, dtype=torch.float64, device=device)
-        inv_freq = theta ** (-torch.arange(0, d_k, 2, dtype=torch.float64, device=device) / d_k)
+        positions = torch.arange(max_seq_len, dtype=torch.float64, device="cpu")
+        inv_freq = theta ** (-torch.arange(0, d_k, 2, dtype=torch.float64, device="cpu") / d_k)
         angles = torch.outer(positions, inv_freq)
         # Register as non-persistent buffers so that they are not saved in the state_dict but still move to the correct device with .to()
-        self.register_buffer("cos", torch.cos(angles).float(), persistent=False)
-        self.register_buffer("sin", torch.sin(angles).float(), persistent=False)
+        self.register_buffer("cos", torch.cos(angles).to(device=device, dtype=torch.float32), persistent=False)
+        self.register_buffer("sin", torch.sin(angles).to(device=device, dtype=torch.float32), persistent=False)
 
     def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
         """
