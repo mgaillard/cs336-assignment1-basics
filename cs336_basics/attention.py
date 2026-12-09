@@ -74,21 +74,22 @@ class CausalMultiHeadSelfAttention(torch.nn.Module):
         batch_size, seq_length, d_model = x.size()
 
         query, key, value = self.qkv_proj(x).chunk(3, dim=-1)
-        mask = torch.tril(torch.ones((seq_length, seq_length), device=x.device), diagonal=0).bool()
 
         # Rearrange slices for multi-head attention
         # The shapes for query and key should be like: (batch_size, num_heads, seq_len, d_k)
         query = rearrange(query, "batch seq (head dk) -> batch head seq dk", head=self.num_heads, dk=self.d_k)
         key = rearrange(key, "batch seq (head dk) -> batch head seq dk", head=self.num_heads, dk=self.d_k)
         value = rearrange(value, "batch seq (head dv) -> batch head seq dv", head=self.num_heads, dv=self.d_v)
-        mask = rearrange(mask, "seq_q seq_k -> 1 1 seq_q seq_k")
 
         query = self.rope(query, token_positions)
         key = self.rope(key, token_positions)
 
         if self.use_pytorch_sdpa:
-            output = torch.nn.functional.scaled_dot_product_attention(query, key, value, attn_mask=mask)
+            # is_causal lets the fused kernel skip the masked blocks instead of reading a dense bool mask
+            output = torch.nn.functional.scaled_dot_product_attention(query, key, value, is_causal=True)
         else:
+            mask = torch.tril(torch.ones((seq_length, seq_length), device=x.device), diagonal=0).bool()
+            mask = rearrange(mask, "seq_q seq_k -> 1 1 seq_q seq_k")
             output = scaled_dot_product_attention(query, key, value, mask)
         output = rearrange(output, "batch head seq dv -> batch seq (head dv)", head=self.num_heads, dv=self.d_v)
         output = self.o_proj(output)
