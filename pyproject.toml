@@ -20,7 +20,7 @@ dependencies = [
     "wandb>=0.25",
     "ty>=0.0.26",
     "ruff>=0.15.8",
-    "tensorboard>=2.15.0", # Tensorboard for visualization
+    "tensorboard>=2.22.0", # Tensorboard for visualization
     "safetensors>=0.8.0",
     "sentencepiece>=0.2.2",
 ]
@@ -42,6 +42,8 @@ module-root = ""
 [tool.uv]
 package = true
 python-preference = "managed"
+# tensorboard 2.22.0 ships protos generated with 6.33.6 while declaring protobuf>=6.31.1
+constraint-dependencies = ["protobuf>=6.33.6"]
 
 [tool.uv.sources]
 torch = [
