@@ -105,7 +105,7 @@ files) is encoded as `<s> story </s>` (BOS = 1, EOS = 2), and the tokens are sav
 [FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) is streamed from Hugging Face, tokenized, and saved to
 `.npy` files in the `data` folder.
 
-Set the `HF_TOKEN` environment variable (or run `hf auth login`) to avoid the unauthenticated rate limits.
+Set the `HF_TOKEN` environment variable (or run `uv run --group data hf auth login`) to avoid the unauthenticated rate limits.
 
 ```bash
 # ~10B training tokens -> data/fineweb-edu-train-tokens.npy
