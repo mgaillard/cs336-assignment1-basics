@@ -110,7 +110,7 @@ Set the `HF_TOKEN` environment variable (or run `uv run --group data hf auth log
 ```bash
 # ~10B training tokens -> data/fineweb-edu-train-tokens.npy
 # ~10M validation tokens -> data/fineweb-edu-valid-tokens.npy
-uv run --group data cs336_basics/download_fineweb_edu.py --train_tokens 20_000_000_000 --valid_tokens 20_000_000
+uv run --group data cs336_basics/download_fineweb_edu.py --train_tokens 12_000_000_000 --valid_tokens 12_000_000
 ```
 
 Note that the number of `train_tokens` is significantly larger than the dataset to make sure that we download all of it.
