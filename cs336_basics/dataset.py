@@ -44,25 +44,6 @@ class MemoryMappedDataset:
         """Return the number of valid samples in the dataset."""
         return self.total_length - self.context_length
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
-        """
-        Get a single sample at index idx.
-
-        Args:
-            idx: Index between 0 and len(self)-1
-
-        Returns:
-            Tuple of (input_tensor, target_tensor), each of shape (context_length,)
-            Both tensors are on self.device
-        """
-        chunk = self.ds[idx : idx + self.context_length + 1]
-        # Copy to avoid issues with memory-mapped array views (astype copies), and widen the on-disk
-        # dtype (e.g. uint16) to int64
-        chunk = chunk.astype(np.int64)
-        inputs = torch.from_numpy(chunk[:-1]).to(self.device)
-        targets = torch.from_numpy(chunk[1:]).to(self.device)
-        return inputs, targets
-
     def sample_indices(self, step: int, num_samples: int) -> torch.Tensor:
         """
         Deterministic sample start indices for a step: a pure function of (seed, step), so the data order is
@@ -84,24 +65,12 @@ class MemoryMappedDataset:
             - batch_targets: shape (batch_size, context_length)
             Both tensors are on self.device
         """
-        batch_size = len(indices)
-        batch_inputs = torch.empty(
-            (batch_size, self.context_length),
-            dtype=torch.long,
-            device=self.device,
-        )
-        batch_targets = torch.empty(
-            (batch_size, self.context_length),
-            dtype=torch.long,
-            device=self.device,
-        )
-
-        for i, idx in enumerate(indices):
-            inputs, targets = self.__getitem__(idx.item())
-            batch_inputs[i] = inputs
-            batch_targets[i] = targets
-
-        return batch_inputs, batch_targets
+        idx = indices.cpu().numpy()
+        # One fancy-indexed read and one host-to-device copy for the whole batch
+        chunk = self.ds[idx[:, None] + np.arange(self.context_length + 1)].astype(np.int64)
+        chunk = torch.from_numpy(chunk).to(self.device)
+        # Contiguous copies so callers can .view() them
+        return chunk[:, :-1].contiguous(), chunk[:, 1:].contiguous()
 
 
 def save_sft_dataset(path: str | Path, input_ids: np.ndarray, loss_mask: np.ndarray, lengths: np.ndarray) -> None:

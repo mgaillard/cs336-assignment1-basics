@@ -159,8 +159,12 @@ class Trainer:
         Create AdamW optimizer for the model parameters.
         Should be called in __init__ after model is initialized and before scheduler is initialized.
         """
+        # Fused AdamW runs the update in a few CUDA kernels instead of one launch per parameter
         return torch.optim.AdamW(
-            self.model.parameters(), lr=self.config.optim.lr, weight_decay=self.config.optim.weight_decay
+            self.model.parameters(),
+            lr=self.config.optim.lr,
+            weight_decay=self.config.optim.weight_decay,
+            fused=self.device.type == "cuda",
         )
 
     def _init_scheduler(self) -> LRScheduler:
@@ -227,10 +231,13 @@ class Trainer:
         """Number of processed training tokens in thousands (TensorBoard steps must be integers)."""
         return self.tokens_processed // 1000
 
-    def _count_tokens(self, x: torch.Tensor, y: torch.Tensor) -> int:
-        """Number of training tokens in a micro-batch: all inputs when pretraining, supervised targets in SFT."""
+    def _count_tokens(self, x: torch.Tensor, y: torch.Tensor) -> int | torch.Tensor:
+        """
+        Number of training tokens in a micro-batch: all inputs when pretraining, supervised targets in SFT.
+        In SFT this is a device tensor, so counting does not force a GPU sync.
+        """
         if isinstance(self.train_dataset, MemoryMappedSFTDataset):
-            return int((y != MemoryMappedSFTDataset.IGNORE_INDEX).sum().item())
+            return (y != MemoryMappedSFTDataset.IGNORE_INDEX).sum()
         return x.numel()
 
     def _get_path_for_checkpoint(self, checkpoint_name: str) -> Path:
@@ -303,7 +310,8 @@ class Trainer:
             Dictionary with average validation loss across all batches
         """
         self.model.eval()
-        total_loss = 0.0
+        # Accumulated on the device: a single host sync at the end instead of one per micro-batch
+        total_loss = torch.zeros((), device=self.device)
         micro_batch_size = self.config.data.max_batch_size_per_gpu
         num_batches = self.config.data.val_batch_size // micro_batch_size
 
@@ -315,10 +323,10 @@ class Trainer:
                 x_val, y_val = self.val_dataset.get_batch(micro_indices)
                 with torch.autocast(device_type=self.device.type, dtype=self.dtype, enabled=self.use_amp):
                     logits_val = self.model(x_val)
-                    batch_loss = self.loss_fn(logits_val.view(-1, logits_val.size(-1)), y_val.view(-1)).item()
+                    batch_loss = self.loss_fn(logits_val.view(-1, logits_val.size(-1)), y_val.view(-1))
                 total_loss += batch_loss
 
-        avg_val_loss = total_loss / num_batches
+        avg_val_loss = total_loss.item() / num_batches
         perplexity_validation = math.exp(avg_val_loss)
         return {"loss_validation": avg_val_loss, "perplexity_validation": perplexity_validation}
 
@@ -331,7 +339,9 @@ class Trainer:
         self.model.train()
 
         self.optimizer.zero_grad()
-        avg_loss = 0.0
+        # Accumulated on the device: a single host sync per step instead of one per micro-batch
+        total_loss = torch.zeros((), device=self.device)
+        step_tokens = 0
         micro_batch_size = self.config.data.max_batch_size_per_gpu
         num_batches = self.config.data.batch_size // micro_batch_size
 
@@ -345,8 +355,8 @@ class Trainer:
                 loss = self.loss_fn(logits.view(-1, logits.size(-1)), y.view(-1))
             # Averaging the micro-batch losses makes the accumulated gradient that of the full batch
             self.scaler.scale(loss / num_batches).backward()
-            avg_loss += loss.item() / num_batches
-            self.tokens_processed += self._count_tokens(x, y)
+            total_loss += loss.detach() / num_batches
+            step_tokens += self._count_tokens(x, y)
 
         # Gradients carry the loss scale (float16 only): unscale them before clipping. This also records
         # whether any gradient is non-finite, in which case `scaler.step` skips the update.
@@ -366,7 +376,8 @@ class Trainer:
         self.scaler.update()
         self.scheduler.step()
 
-        metrics = {"loss_training": avg_loss, "grad_norm": grad_norm}
+        self.tokens_processed += int(step_tokens)
+        metrics = {"loss_training": total_loss.item(), "grad_norm": grad_norm}
         if self.scaler.is_enabled():
             metrics["amp_loss_scale"] = self.scaler.get_scale()
         return metrics
