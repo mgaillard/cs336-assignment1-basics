@@ -411,7 +411,7 @@ class Trainer:
         # Progress bar for training steps between log intervals
         pbar = tqdm(total=self.config.trainer.log_interval)
 
-        while self.iteration < self.config.trainer.max_steps:
+        while self.iteration <= self.config.trainer.max_steps:
             # Training step
             train_metrics = self.train_step()
             pbar.update(1)
